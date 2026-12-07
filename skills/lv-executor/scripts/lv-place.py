@@ -362,7 +362,7 @@ def sts_tile_ok(href, text):
 
 def search_tiles(selector, limit):
     expr = ("[...document.querySelectorAll(%s)].slice(0, %d)"
-            ".map(a => ({href: a.getAttribute('href') || '', text: (a.innerText || '').replace(/\\s+/g, ' ')})"
+            ".map(a => ({href: a.getAttribute('href') || '', text: (a.innerText || '').replace(/\\s+/g, ' ')}))"
             ) % (json.dumps(selector), limit)
     return js_val(expr) or []
 
