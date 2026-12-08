@@ -1160,13 +1160,13 @@ fast_path() {
               || log "OSTRZEŻENIE: raport placed $betId nie przeszedł — sprawdź kupon ${ticket:-?} i dopnij: lv-api.sh attach"
             ;;
           skipped) report_or_warn "skipped $betId" skipped "$betId" "${reason:-ui_error}" "${detail:-}" ;;
-          failed|not_logged_in) report_or_warn "failed $betId" failed "$betId" "${reason:-ui_error}" "${detail:-}" ;;
+          failed|not_logged_in) report_or_warn "failed $betId" failed "$betId" "${reason:-ui_error}" "${detail:-}" "${before:-}" "${after:-}" ;;
           *)
             if [ -z "$state" ] || [ "$reason" = "browser_error" ] || [ "$step" = "place" ] || [ "$step" = "ticket" ]; then
               # Harness padł (timeout, crash) albo urwał się po kliknięciu „Postaw” —
               # kupon MÓGŁ wejść. Kod przejściowy wróciłby zlecenie do kolejki i groził
               # drugim kuponem; `unknown_after_click` = serwer czeka na weryfikację.
-              report_or_warn "failed $betId (unknown_after_click)" failed "$betId" unknown_after_click "skrypt: ${reason:-brak wyniku} — ${detail:-} (krok ${step:-?})"
+              report_or_warn "failed $betId (unknown_after_click)" failed "$betId" unknown_after_click "skrypt: ${reason:-brak wyniku} — ${detail:-} (krok ${step:-?})" "${before:-}" "${after:-}"
               log "OSTRZEŻENIE: $betId ($slug) — wynik po kliknięciu nieznany, zlecenie czeka na weryfikację kuponu"
             elif [ "$ako" = 1 ]; then
               report_or_warn "failed $betId (page_error AKO)" failed "$betId" page_error "skrypt AKO: ${reason:-brak wyniku} — ${detail:-}"

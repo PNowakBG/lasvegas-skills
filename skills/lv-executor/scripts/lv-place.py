@@ -204,6 +204,27 @@ def parse_amount(text):
     except ValueError:
         return None
 
+def parse_odds(text):
+    """Kurs z kuponu/przycisku: 1.8, 2,05, 1 015,5, 1000 (nie wymaga dokładnie 2 cyfr po przecinku)."""
+    m = re.search(r"(\d[\d\s\u00a0]*(?:[.,]\d{1,2})?)", str(text or ""))
+    if not m:
+        return None
+    raw = m.group(1).replace(" ", "").replace("\u00a0", "").replace(",", ".")
+    try:
+        v = float(raw)
+        return v if v > 0 else None
+    except ValueError:
+        return None
+
+def balance_insufficient(before):
+    if before is None or os.environ.get("LV_PLACE_SKIP_LOGIN") == "1":
+        return False
+    try:
+        stake = float(ORDER.get("stake") or 0)
+    except (TypeError, ValueError):
+        return False
+    return stake > 0 and (float(before) + 1e-6) < stake
+
 def stake_text(stake):
     """10 → „10,00”; 10.68 → „10,68” (format kwot na przyciskach/kuponach)."""
     return ("%.2f" % float(stake)).replace(".", ",")
@@ -432,8 +453,8 @@ def sts_slip_events():
 
 def sts_total_odds():
     """„Kurs całkowity” z kuponu (AKO: iloczyn nóg liczony przez STS)."""
-    raw = js_str("(() => { const s = document.querySelector('bs-betslip-desktop'); const m = ((s ? s.innerText : '') || '').match(/Kurs ca\\u0142kowity\\s*([\\d\\s\\u00a0]*\\d[.,]\\d{2})/); return m ? m[1] : ''; })()")
-    return parse_amount(raw)
+    raw = js_str("(() => { const s = document.querySelector('bs-betslip-desktop'); const m = ((s ? s.innerText : '') || '').match(/Kurs ca\\u0142kowity\\s*([\\d\\s\\u00a0]*\\d(?:[.,]\\d{1,2})?)/); return m ? m[1] : ''; })()")
+    return parse_odds(raw)
 
 def sts_slip_text():
     return js_str("(() => { const s = document.querySelector('bs-betslip-desktop'); return s ? s.innerText.replace(/\\s+/g, ' ').slice(0, 600) : ''; })()")
@@ -555,7 +576,8 @@ def sts_ticket_from_network():
         if ev.get("method") == "Network.responseReceived":
             p = ev.get("params", {})
             url = str(p.get("response", {}).get("url", ""))
-            if re.search(r"bet|coupon|ticket|slip|kupon", url, re.I) and p.get("response", {}).get("status") == 200:
+            status = int(p.get("response", {}).get("status") or 0)
+            if re.search(r"bet|coupon|ticket|slip|kupon", url, re.I) and 200 <= status < 300:
                 reqs.append(p.get("requestId"))
     for rid in reversed(reqs):
         try:
@@ -606,11 +628,14 @@ def sts_place():
     except Exception:
         pass
     before = sts_balance()
-    if not js_bool("(() => { const b = [...document.querySelectorAll('button')].find(b => /^\\s*Postaw\\s+[\\d\\s]*\\d,\\d{2}/.test(b.innerText) && b.getBoundingClientRect().width > 0 && !b.disabled); if (!b) return false; b.click(); return true; })()"):
+    place_btn_js = "(() => { const b = [...document.querySelectorAll('button')].find(b => /^\\s*Postaw\\s+[\\d\\s]*\\d,\\d{2}/.test(b.innerText) && b.getBoundingClientRect().width > 0 && !b.disabled); if (!b) return false; b.click(); return true; })()"
+    if not js_bool(place_btn_js):
         return out("failed", "ui_error", "brak aktywnego przycisku Postaw", balanceBefore=before)
     deadline = time.time() + 15
     confirmed = False
     err = ""
+    accepted_odds = None
+    resubmitted = False
     while time.time() < deadline:
         txt = body_text()
         # NIE „Kurs całkowity” — ten napis stoi na kuponie zawsze, także przed kliknięciem
@@ -621,13 +646,20 @@ def sts_place():
         err = error_texts()
         if err and classify_error(err):
             break
-        # Dialog zmiany kursu: akceptuj tylko w bramce 2 %.
+        # Dialog zmiany kursu: akceptuj tylko w bramce kursu; po akceptacji zapisz
+        # nowy kurs (żeby commit go nie nadpisał starym) i w razie potrzeby dokliknij Postaw.
         if re.search(r"kurs.*zmieni", txt, re.I) and re.search(r"Akceptuj", txt):
-            new_odds = parse_amount(js_str("(() => { const m = document.body.innerText.match(/nowy kurs[^\\d]*(\\d+[.,]\\d+)/i); return m ? m[1] : ''; })()"))
+            new_odds = parse_odds(js_str("(() => { const m = document.body.innerText.match(/nowy kurs[^\\d]*(\\d+[.,]\\d+)/i); return m ? m[1] : ''; })()")) or sts_total_odds()
             if new_odds and odds_ok(new_odds, ORDER.get("odds")):
                 click_by_text("^Akceptuj")
+                accepted_odds = new_odds
+                time.sleep(0.8)
+                if not resubmitted and not re.search(r"Przyjęliśmy Twój kupon|Kupon przyjęty|zakład przyjęty", body_text(), re.I):
+                    if js_bool(place_btn_js):
+                        resubmitted = True
             else:
                 click_by_text("^(Anuluj|Odrzuć)")
+                sts_clear_slip()
                 return out("skipped", "odds_drift", "kurs %s → %s przy potwierdzeniu" % (ORDER.get("odds"), new_odds), balanceBefore=before)
         time.sleep(0.7)
     stake = float(ORDER.get("stake") or 0)
@@ -643,7 +675,8 @@ def sts_place():
         js_bool("(() => { const x = [...document.querySelectorAll('button.only-icon')].find(b => b.closest('[class*=modal], [class*=dialog]')); if (x) x.click(); return true; })()")
         if not ticket:
             ticket = sts_ticket_from_modal(stake)
-        return out("placed", None, None, ticketId=ticket, balanceBefore=before, balanceAfter=after)
+        extra = {"actualOdds": accepted_odds} if accepted_odds is not None else {}
+        return out("placed", None, None, ticketId=ticket, balanceBefore=before, balanceAfter=after, **extra)
     if err:
         kind = classify_error(err) or ("failed", "ui_error")
         return out(kind[0], kind[1], err[:300], balanceBefore=before, balanceAfter=after)
@@ -665,6 +698,8 @@ def sts_prepare():
     if not sts_logged_in() and os.environ.get("LV_PLACE_SKIP_LOGIN") != "1":
         return out("not_logged_in", "not_logged_in", "brak Depozyt na stronie meczu")
     before = sts_balance()
+    if balance_insufficient(before):
+        return out("skipped", "insufficient_balance", "saldo %.2f zł < stawka %.2f zł" % (before, float(ORDER.get("stake") or 0)), balanceBefore=before)
     step("clear_slip")
     if not wait_until("!!document.querySelector('bs-betslip-desktop')", 10):
         return out("needs_model", "betslip_layout_unknown", "brak kuponu bs-betslip-desktop po wymuszeniu okna 1400 px", balanceBefore=before)
@@ -719,12 +754,15 @@ def sts_commit():
     if not sts_slip_matches(label):
         return out("needs_model", "betslip_multiple_legs", "przed kliknięciem nóg na kuponie: %s" % sts_slip_legs())
     m = re.search(r"(\d+[.,]\d+)\s*$", label)
-    displayed = float(m.group(1).replace(",", ".")) if m else None
-    if displayed is None or not odds_ok(displayed, ORDER.get("odds")):
+    displayed = float(m.group(1).replace(",", ".")) if m else sts_total_odds()
+    if displayed is None:
+        return out("needs_model", "odds_unreadable", "nie odczytano kursu z zaznaczonego przycisku ani z kuponu")
+    if not odds_ok(displayed, ORDER.get("odds")):
         return out("skipped", "odds_drift", "kurs %s → %s tuż przed kliknięciem" % (ORDER.get("odds"), displayed))
     res = sts_place()
     if res.get("state") == "placed":
-        res["actualOdds"] = displayed
+        if res.get("actualOdds") is None:
+            res["actualOdds"] = displayed
         res["actualStake"] = float(ORDER.get("stake"))
         print("LV_PLACE_RESULT " + json.dumps(res, ensure_ascii=False))
     return res
@@ -789,6 +827,8 @@ def sts_prepare_ako():
             if not sts_logged_in() and os.environ.get("LV_PLACE_SKIP_LOGIN") != "1":
                 return out("not_logged_in", "not_logged_in", "brak Depozyt na stronie meczu")
             before = sts_balance()
+            if balance_insufficient(before):
+                return out("skipped", "insufficient_balance", "saldo %.2f zł < stawka %.2f zł" % (before, float(ORDER.get("stake") or 0)), balanceBefore=before)
             step("clear_slip")
             if not wait_until("!!document.querySelector('bs-betslip-desktop')", 10):
                 return out("failed", "page_error", "brak kuponu bs-betslip-desktop po wymuszeniu okna 1400 px", balanceBefore=before)
@@ -843,11 +883,14 @@ def sts_commit_ako():
     if sts_slip_legs() != len(legs) or not all(sts_slip_has_leg(l.get("homeTeam", ""), l.get("awayTeam", "")) for l in legs):
         return sts_ako_abort("failed", "page_error", "przed kliknięciem kupon nie jest naszym AKO (nóg: %s z %d)" % (sts_slip_legs(), len(legs)))
     total = sts_total_odds()
-    if total is None or not odds_ok(total, ORDER.get("odds")):
+    if total is None:
+        return sts_ako_abort("failed", "page_error", "nie odczytano kursu całkowitego z kuponu AKO tuż przed kliknięciem")
+    if not odds_ok(total, ORDER.get("odds")):
         return sts_ako_abort("skipped", "odds_drift", "kurs łączny %s → %s tuż przed kliknięciem" % (ORDER.get("odds"), total))
     res = sts_place()
     if res.get("state") == "placed":
-        res["actualOdds"] = total
+        if res.get("actualOdds") is None:
+            res["actualOdds"] = total
         res["actualStake"] = float(ORDER.get("stake"))
         print("LV_PLACE_RESULT " + json.dumps(res, ensure_ascii=False))
     return res
@@ -856,7 +899,7 @@ def sts_commit_ako():
 SB_HOME = "https://superbet.pl"
 
 def sb_logged_in():
-    return js_bool("(() => { try { const u = JSON.parse(localStorage.getItem('user') || 'null'); if (u && u.value != null) return true; const e = JSON.parse(localStorage.getItem('users:sessionExpire') || 'null'); return !!(e && e.value && Number(e.value) > Date.now()); } catch (x) { return false; } })()")
+    return js_bool("(() => { try { const e = JSON.parse(localStorage.getItem('users:sessionExpire') || 'null'); if (e && e.value != null && Number.isFinite(Number(e.value)) && Number(e.value) <= Date.now()) return false; const u = JSON.parse(localStorage.getItem('user') || 'null'); if (u && u.value != null) return true; return !!(e && e.value && Number(e.value) > Date.now()); } catch (x) { return false; } })()")
 
 def sb_balance():
     # Nagłówek: „… Wpłata PN <login> 123,45 PLN” — kwota i „PLN” to OSOBNE elementy,
@@ -984,15 +1027,16 @@ def sb_find_odd(group_re, market_re, odd_re, side=None):
       const m = markets[0];
       const collapse = m.querySelector('.e2e-market-collapse');
       let odds = [...m.querySelectorAll('.e2e-market-odd')];
+      if (odds.length === 0) odds = [...m.querySelectorAll('button.odd-button')];
       if (odds.length === 0 || !odds.some(vis)) { if (collapse) { collapse.scrollIntoView({block: 'center'}); collapse.click(); } const ex = m.querySelector('.e2e-expand-markets'); if (ex) ex.click(); return {expanded: true}; }
-      const labelOf = o => { const b = o.querySelector('button') || o; const n = ((o.querySelector('.e2e-odd-name') || {}).innerText || '').trim(); return (n ? n + ' | ' : '') + (b.getAttribute('aria-label') || ''); };
+      const labelOf = o => { const b = o.matches('button') ? o : (o.querySelector('button') || o); const n = ((o.querySelector('.e2e-odd-name') || {}).innerText || '').trim(); return (n ? n + ' | ' : '') + (b.getAttribute('aria-label') || ''); };
       const labels = odds.map(labelOf);
       let idx = labels.findIndex(l => ore.test(l));
       // 1X2: „wygra mecz” pasuje do obu drużyn — rozstrzyga nazwa kursu (1/2) albo kolejność.
       if (side === '1' || side === '2') { const byName = odds.findIndex(o => ((o.querySelector('.e2e-odd-name') || {}).innerText || '').trim() === side); if (byName >= 0) idx = byName; else { const cands = odds.map((o, i) => [o, i]).filter(([o]) => /wygra mecz/i.test(labelOf(o))); if (cands.length === 2) idx = cands[side === '1' ? 0 : 1][1]; } }
       if (idx < 0) { const more = m.querySelector('.e2e-expand-markets'); if (more && vis(more)) { more.click(); return {expanded: true}; } return {missing: 'odd', names: labels.map(l => l.replace(/, współczynnik.*$/, '')).slice(0, 40)}; }
       const val = ((odds[idx].querySelector('.e2e-odd-value') || {}).innerText || '').trim();
-      const btn = odds[idx].querySelector('button') || odds[idx];
+      const btn = odds[idx].matches('button') ? odds[idx] : (odds[idx].querySelector('button') || odds[idx]);
       btn.setAttribute('data-lv-pick', '1');
       const ariaOdds = (btn.getAttribute('aria-label') || '').match(/współczynnik\\s+(\\d+[.,]\\d+)/);
       return {label: labels[idx].replace(/, współczynnik.*$/, ''), odds: parseFloat((val || (ariaOdds ? ariaOdds[1] : '')).replace(',', '.'))};
@@ -1030,7 +1074,7 @@ def sb_slip_text():
     return js_str("(() => { const s = document.querySelector('.sds-betslip-desktop, [class*=betslip-body]'); return s ? s.innerText.replace(/\\s+/g, ' ').slice(0, 600) : ''; })()")
 
 def sb_slip_odds():
-    return parse_amount(js_str("(() => { const s = document.querySelector('.sds-betslip-desktop, [class*=betslip-body]'); if (!s) return ''; const m = s.innerText.match(/KURS\\s*(\\d+[.,]\\d+)/i); return m ? m[1] : ''; })()")) or None
+    return parse_odds(js_str("(() => { const s = document.querySelector('.sds-betslip-desktop, [class*=betslip-body]'); if (!s) return ''; const m = s.innerText.match(/KURS\\s*(\\d+[.,]\\d{1,2})/i); return m ? m[1] : ''; })()")) or None
 
 def sb_ticket_from_list(stake):
     """Numer z „Moje zakłady” → Aktywne: [data-testid="ticket-list-item-<NNNN-XXXXXX>"]
@@ -1056,11 +1100,14 @@ def sb_ticket_from_list(stake):
 def sb_place():
     step("place")
     before = sb_balance()
-    if not js_bool("(() => { const b = document.querySelector('.e2e-betslip-submit'); if (!b || b.disabled) return false; b.click(); return true; })()"):
+    submit_js = "(() => { const b = document.querySelector('.e2e-betslip-submit'); if (!b || b.disabled) return false; b.click(); return true; })()"
+    if not js_bool(submit_js):
         return out("failed", "ui_error", "brak aktywnego przycisku Postaw zakład", balanceBefore=before)
     deadline = time.time() + 15
     confirmed = False
     err = ""
+    accepted_odds = None
+    resubmitted = False
     while time.time() < deadline:
         txt = body_text()
         if re.search(r"ZAKŁAD POSTAWIONY|zakład został postawiony|kupon przyjęty|zakład przyjęty", txt, re.I):
@@ -1073,8 +1120,14 @@ def sb_place():
             new_odds = sb_slip_odds()
             if new_odds and odds_ok(new_odds, ORDER.get("odds")):
                 click_by_text("^Akceptuj")
+                accepted_odds = new_odds
+                time.sleep(0.8)
+                if not resubmitted and not re.search(r"ZAKŁAD POSTAWIONY|zakład został postawiony|kupon przyjęty|zakład przyjęty", body_text(), re.I):
+                    if js_bool(submit_js):
+                        resubmitted = True
             else:
                 click_by_text("^(Anuluj|Odrzuć)")
+                sb_clear_slip()
                 return out("skipped", "odds_drift", "kurs %s → %s przy potwierdzeniu" % (ORDER.get("odds"), new_odds), balanceBefore=before)
         time.sleep(0.7)
     stake = float(ORDER.get("stake") or 0)
@@ -1087,7 +1140,8 @@ def sb_place():
     if confirmed or dropped:
         click_by_text("^(OK|Zamknij|Gotowe)")
         ticket = sb_ticket_from_list(stake)
-        return out("placed", None, None, ticketId=ticket, balanceBefore=before, balanceAfter=after)
+        extra = {"actualOdds": accepted_odds} if accepted_odds is not None else {}
+        return out("placed", None, None, ticketId=ticket, balanceBefore=before, balanceAfter=after, **extra)
     if err:
         kind = classify_error(err) or ("failed", "ui_error")
         return out(kind[0], kind[1], err[:300], balanceBefore=before, balanceAfter=after)
@@ -1108,6 +1162,8 @@ def sb_prepare():
     if not sb_logged_in() and os.environ.get("LV_PLACE_SKIP_LOGIN") != "1":
         return out("not_logged_in", "not_logged_in", "localStorage.user bez sesji")
     before = sb_balance()
+    if balance_insufficient(before):
+        return out("skipped", "insufficient_balance", "saldo %.2f zł < stawka %.2f zł" % (before, float(ORDER.get("stake") or 0)), balanceBefore=before)
     step("clear_slip")
     # ZAWSZE do zera — nogi innych meczów nie są widoczne na stronie tego meczu.
     if not sb_clear_slip():
@@ -1161,11 +1217,14 @@ def sb_commit():
     except ValueError:
         return out("needs_model", "stake_not_applied", "pole stawki pokazuje %s" % val)
     displayed = sb_slip_odds()
-    if displayed is None or not odds_ok(displayed, ORDER.get("odds")):
+    if displayed is None:
+        return out("needs_model", "odds_unreadable", "nie odczytano kursu z kuponu Superbet tuż przed kliknięciem")
+    if not odds_ok(displayed, ORDER.get("odds")):
         return out("skipped", "odds_drift", "kurs %s → %s tuż przed kliknięciem" % (ORDER.get("odds"), displayed))
     res = sb_place()
     if res.get("state") == "placed":
-        res["actualOdds"] = displayed
+        if res.get("actualOdds") is None:
+            res["actualOdds"] = displayed
         res["actualStake"] = float(ORDER.get("stake"))
         print("LV_PLACE_RESULT " + json.dumps(res, ensure_ascii=False))
     return res

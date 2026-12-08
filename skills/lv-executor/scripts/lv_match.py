@@ -161,6 +161,13 @@ ALIAS_GROUPS = [
     {"nottingham", "nottm"},
     # STS pisze „Rennes”, baza „Stade Rennais FC 1901”.
     {"rennais", "rennes"},
+    # Polskie egzonimy używane przez STS (zweryfikowane na ofercie 2026-12-07).
+    {"leipzig", "lipsk"},
+    {"bologna", "bolonia"},
+    {"plzen", "pilzno"},
+    {"olympiacos", "olympiakos"},
+    {"united", "utd"},
+    {"atletico", "atl"},
 ]
 ALIASES = {token: group for group in ALIAS_GROUPS for token in group}
 
@@ -228,24 +235,92 @@ def squad_markers(text: object) -> set[str]:
     return found
 
 
+# Wyróżniki klubów z tego samego miasta — nie wchodzą do `search_queries` (bo są
+# w `GENERIC`), ale muszą rozróżniać kluby na kaflach: Manchester United ≠ City,
+# Real Madryt ≠ Atletico Madryt, AC Milan ≠ Inter Mediolan.
+CLUB_QUALIFIER_CANON = {
+    "united": "united",
+    "utd": "united",
+    "city": "city",
+    "wednesday": "wednesday",
+    "rovers": "rovers",
+    "real": "real",
+    "atletico": "atletico",
+    "atl": "atletico",
+    "inter": "inter",
+    "internazionale": "inter",
+    "sparta": "sparta",
+    "slavia": "slavia",
+}
+CONFLICTING_QUALIFIERS = (
+    ("united", "city"),
+    ("united", "wednesday"),
+    ("city", "rovers"),
+    ("real", "atletico"),
+    ("sparta", "slavia"),
+)
+
+
+def qualifier_positions(text: object) -> dict[str, int]:
+    """Najwcześniejsza pozycja każdego kanonicznego wyróżnika klubu w tekście."""
+    haystack = norm(text)
+    positions: dict[str, int] = {}
+    for match in re.finditer(r"[a-z0-9]+", haystack):
+        canon = CLUB_QUALIFIER_CANON.get(match.group(0))
+        if canon and canon not in positions:
+            positions[canon] = match.start()
+    return positions
+
+
 def team_coverage(text: object, home: object, away: object) -> int:
     """Ile słów kluczowych OBU drużyn jest w tekście; 0 = brak dopasowania.
 
     Świadomie wymaga kolejności gospodarz → gość: kafel „Juventus – Fiorentina”
     nie może zostać uznany za zlecenie „Fiorentina – Juventus” bez sprawdzenia,
     czy to na pewno ten sam mecz. Wyjątki (mecze rezerw/kobiet) odrzuca
-    `squad_markers`.
+    `squad_markers`, a rywali z tego samego miasta (United/City, Real/Atletico,
+    Milan/Inter) rozróżnia `CLUB_QUALIFIER_CANON`.
     """
     home_pos = team_position(text, home)
     away_pos = team_position(text, away)
     if home_pos < 0 or away_pos < 0:
         return 0
-    if home_pos > away_pos and key_tokens(home)[:1] != key_tokens(away)[:1]:
+    same_primary = key_tokens(home)[:1] == key_tokens(away)[:1]
+    if home_pos > away_pos and not same_primary:
         return 0
     if squad_markers(text) - squad_markers(f"{home} {away}"):
         return 0
+    home_q = qualifier_positions(home)
+    away_q = qualifier_positions(away)
+    text_q = qualifier_positions(text)
+    both_q = set(home_q) | set(away_q)
+    # Inter Mediolan vs AC Milan: „inter” na kaflu przy braku „inter” w zleceniu = inny klub.
+    if "inter" in text_q and "inter" not in both_q:
+        return 0
+    # Para przeciwstawnych wyróżników (United vs City, Real vs Atletico…):
+    # bukmacher może pominąć wyróżnik dla jedynego klubu z miasta („Newcastle”),
+    # ale obcy wyróżnik z pary bez naszego to inny klub.
+    for first, second in CONFLICTING_QUALIFIERS:
+        if first in both_q and second not in both_q and second in text_q and first not in text_q:
+            return 0
+        if second in both_q and first not in both_q and first in text_q and second not in text_q:
+            return 0
+    # Derby z tym samym pierwszym tokenem (Manchester United – Manchester City):
+    # o kolejności gospodarz → gość rozstrzygają wyróżniki.
+    if same_primary:
+        only_home = set(home_q) - set(away_q)
+        only_away = set(away_q) - set(home_q)
+        if only_home and only_away:
+            if not (only_home & set(text_q)) or not (only_away & set(text_q)):
+                return 0
+            home_q_pos = min(text_q[q] for q in only_home if q in text_q)
+            away_q_pos = min(text_q[q] for q in only_away if q in text_q)
+            if home_q_pos >= away_q_pos:
+                return 0
     words = words_of(text)
-    return sum(1 for token in key_tokens(home) + key_tokens(away) if variants(token) & words)
+    score = sum(1 for token in key_tokens(home) + key_tokens(away) if variants(token) & words)
+    score += len(both_q & set(text_q))
+    return score
 
 
 def search_queries(home: object, away: object) -> list[str]:

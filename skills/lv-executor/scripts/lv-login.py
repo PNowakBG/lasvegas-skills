@@ -559,7 +559,7 @@ def sts_logout():
     return out("logged_in", "logout_failed", "po próbie wylogowania nadal widać saldo")
 
 # ---------------- SUPERBET ----------------
-SB_LOGGED = "(() => { try { const u = JSON.parse(localStorage.getItem('user') || 'null'); return !!(u && u.value != null); } catch (e) { return false; } })()"
+SB_LOGGED = "(() => { try { const e = JSON.parse(localStorage.getItem('users:sessionExpire') || 'null'); if (e && e.value != null && Number.isFinite(Number(e.value)) && Number(e.value) <= Date.now()) return false; const u = JSON.parse(localStorage.getItem('user') || 'null'); return !!(u && u.value != null); } catch (x) { return false; } })()"
 SB_LOGGED_OUT = "!![...document.querySelectorAll('.e2e-login')].find(b => b.getBoundingClientRect().width > 0)"
 
 def sb_login():

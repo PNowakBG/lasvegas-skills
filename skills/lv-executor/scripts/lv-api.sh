@@ -79,6 +79,18 @@ api_curl_report() {
   fi
 }
 
+# Bezpieczne kodowanie łańcucha JSON (ucina/escapuje znaki nowej linii i taby
+# z komunikatów DOM bukmachera — samo `sed` zostawiało surowe \n i psuło JSON).
+json_quote() {
+  if command -v python3 > /dev/null 2>&1; then
+    python3 -c 'import json, sys; sys.stdout.write(json.dumps(sys.argv[1], ensure_ascii=False))' "$1"
+  else
+    local esc
+    esc=$(printf '%s' "$1" | tr '\r\n\t' '   ' | sed 's/\\/\\\\/g; s/"/\\"/g')
+    printf '"%s"' "$esc"
+  fi
+}
+
 # KAŻDA gałąź nazywa swoje argumenty jawnie (betId=$2, …) zamiast wstawiać
 # „$1"/„$2" prosto do URL-a i ciała żądania.
 #
@@ -181,17 +193,19 @@ else:
       -d "$body" "$BASE/queue/$betId/attach"
     ;;
   failed)
-    # failed <betId> <reason> [detail]
+    # failed <betId> <reason> [detail] [balanceBefore] [balanceAfter]
     # Detail jest tak samo ważny jak przy „skipped": 01.09 agent zgłosił
     # „bookmaker_limit 'Dzienny limit czasu gry osiągnięty'", a bez tego pola
     # w LasVegas został STARY detail z poprzedniej porażki (o dwóch nogach kuponu).
+    # Salda (opcjonalne) zasilają serwerowy „dowód saldowy": jeśli potwierdzenie
+    # padło, a saldo spadło o ~stawkę, serwer oznacza PLACED zamiast retraju.
     betId="$2"
     reason="$3"
-    body=$(printf '{"success":false,"aborted":false,"reason":"%s"}' "$reason")
-    if [[ -n "${4:-}" ]]; then
-      detail_escaped=$(printf '%s' "$4" | sed 's/\\/\\\\/g; s/"/\\"/g')
-      body=$(printf '{"success":false,"aborted":false,"reason":"%s","reasonDetail":"%s"}' "$reason" "$detail_escaped")
-    fi
+    body=$(printf '{"success":false,"aborted":false,"reason":%s' "$(json_quote "$reason")")
+    [[ -n "${4:-}" ]] && body="$body,\"reasonDetail\":$(json_quote "$4")"
+    [[ -n "${5:-}" ]] && body="$body,\"balanceBefore\":$5"
+    [[ -n "${6:-}" ]] && body="$body,\"balanceAfter\":$6"
+    body="$body}"
     api_curl_report -X POST -H "$(auth_header)" -H "Content-Type: application/json" \
       -d "$body" "$BASE/queue/$betId/confirm"
     ;;
@@ -199,11 +213,9 @@ else:
     # skipped <betId> <reason> [detail] — świadome pominięcie (odds_drift, market_mismatch…)
     betId="$2"
     reason="$3"
-    body=$(printf '{"success":false,"aborted":true,"reason":"%s"}' "$reason")
-    if [[ -n "${4:-}" ]]; then
-      detail_escaped=$(printf '%s' "$4" | sed 's/\\/\\\\/g; s/"/\\"/g')
-      body=$(printf '{"success":false,"aborted":true,"reason":"%s","reasonDetail":"%s"}' "$reason" "$detail_escaped")
-    fi
+    body=$(printf '{"success":false,"aborted":true,"reason":%s' "$(json_quote "$reason")")
+    [[ -n "${4:-}" ]] && body="$body,\"reasonDetail\":$(json_quote "$4")"
+    body="$body}"
     api_curl_report -X POST -H "$(auth_header)" -H "Content-Type: application/json" \
       -d "$body" "$BASE/queue/$betId/confirm"
     ;;
@@ -230,11 +242,8 @@ else:
     betId="$2"
     placed="$3"
     body=$(printf '{"placed":%s' "$placed")
-    [[ -n "${4:-}" ]] && body="$body,\"ticketId\":\"$4\""
-    if [[ -n "${5:-}" ]]; then
-      detail_escaped=$(printf '%s' "$5" | sed 's/\\/\\\\/g; s/"/\\"/g')
-      body="$body,\"reasonDetail\":\"$detail_escaped\""
-    fi
+    [[ -n "${4:-}" ]] && body="$body,\"ticketId\":$(json_quote "$4")"
+    [[ -n "${5:-}" ]] && body="$body,\"reasonDetail\":$(json_quote "$5")"
     body="$body}"
     api_curl_report -X POST -H "$(auth_header)" -H "Content-Type: application/json" \
       -d "$body" "$BASE/queue/$betId/verify"
@@ -263,11 +272,10 @@ else:
     bookmaker="${2:-}"
     label="${3:-}"
     [[ -n "$bookmaker" && -n "$label" ]] || { echo "BŁĄD: overlay wymaga sluga bukmachera i opisu okna." >&2; exit 2; }
-    esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
-    body=$(printf '{"bookmaker":"%s","label":"%s"' "$(esc "$bookmaker")" "$(esc "$label")")
-    [[ -n "${4:-}" ]] && body="$body,\"selector\":\"$(esc "$4")\""
-    [[ -n "${5:-}" ]] && body="$body,\"buttonText\":\"$(esc "$5")\""
-    [[ -n "${6:-}" ]] && body="$body,\"action\":\"$(esc "$6")\""
+    body=$(printf '{"bookmaker":%s,"label":%s' "$(json_quote "$bookmaker")" "$(json_quote "$label")")
+    [[ -n "${4:-}" ]] && body="$body,\"selector\":$(json_quote "$4")"
+    [[ -n "${5:-}" ]] && body="$body,\"buttonText\":$(json_quote "$5")"
+    [[ -n "${6:-}" ]] && body="$body,\"action\":$(json_quote "$6")"
     body="$body}"
     api_curl -X POST -H "$(auth_header)" -H "Content-Type: application/json" \
       -d "$body" "$BASE/overlays"
@@ -315,16 +323,10 @@ else:
       logged_out) loggedIn=false ;;
       *) echo "BŁĄD: stan logowania to logged_in albo logged_out (otrzymano: '${loginState}')." >&2; exit 2 ;;
     esac
-    body=$(printf '{"bookmaker":"%s","loggedIn":%s' "$bookmaker" "$loggedIn")
+    body=$(printf '{"bookmaker":%s,"loggedIn":%s' "$(json_quote "$bookmaker")" "$loggedIn")
     [[ -n "${4:-}" ]] && body="$body,\"balance\":$4"
-    if [[ -n "${5:-}" ]]; then
-      reason_escaped=$(printf '%s' "$5" | sed 's/\\/\\\\/g; s/"/\\"/g')
-      body="$body,\"reason\":\"$reason_escaped\""
-    fi
-    if [[ -n "${6:-}" ]]; then
-      detail_escaped=$(printf '%s' "$6" | sed 's/\\/\\\\/g; s/"/\\"/g')
-      body="$body,\"detail\":\"$detail_escaped\""
-    fi
+    [[ -n "${5:-}" ]] && body="$body,\"reason\":$(json_quote "$5")"
+    [[ -n "${6:-}" ]] && body="$body,\"detail\":$(json_quote "$6")"
     body="$body}"
     api_curl_report -X POST -H "$(auth_header)" -H "Content-Type: application/json" \
       -d "$body" "$BASE/session"
@@ -344,7 +346,7 @@ lv-api.sh — API LasVegas dla egzekutora
   verify <betId> <true|false> [ticketId] [detail]   rozstrzyga weryfikację (true = kupon na koncie)
   claim <betId>                   podbij zlecenie (QUEUED → PLACING)
   placed <betId> <ticketId> <odds> [stake] [balanceBefore] [balanceAfter]   raport postawienia (salda = bezpiecznik budżetu)
-  failed <betId> <reason> [detail]   raport porażki (detail: co dokładnie powiedział bukmacher)
+  failed <betId> <reason> [detail] [balanceBefore] [balanceAfter]   raport porażki (salda = dowód saldowy)
   skipped <betId> <reason> [detail]  świadome pominięcie (detail wymagany)
   kill-switch                     exit 0 = wolno, exit 1 = wstrzymane
   status                          stan reguł (JSON)

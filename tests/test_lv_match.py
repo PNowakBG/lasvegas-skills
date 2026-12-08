@@ -70,6 +70,73 @@ class TeamCoverageTest(unittest.TestCase):
     def test_accepts_city_alias(self):
         self.assertGreater(team_coverage("Genoa - Milan", "Genoa CFC", "AC Milan"), 0)
 
+    def test_rejects_manchester_city_when_order_is_manchester_united(self):
+        self.assertEqual(
+            team_coverage("Manchester City - Arsenal", "Manchester United", "Arsenal"),
+            0,
+        )
+        self.assertEqual(
+            team_coverage("Manchester United - Arsenal", "Manchester City", "Arsenal"),
+            0,
+        )
+
+    def test_distinguishes_manchester_derby_orientation(self):
+        self.assertGreater(
+            team_coverage(
+                "Manchester United - Manchester City",
+                "Manchester United",
+                "Manchester City",
+            ),
+            0,
+        )
+        self.assertEqual(
+            team_coverage(
+                "Manchester City - Manchester United",
+                "Manchester United",
+                "Manchester City",
+            ),
+            0,
+        )
+
+    def test_rejects_atletico_when_order_is_real_madrid_and_vice_versa(self):
+        self.assertEqual(
+            team_coverage("Atletico Madryt - Barcelona", "Real Madrid", "FC Barcelona"),
+            0,
+        )
+        self.assertEqual(
+            team_coverage("Real Madryt - Barcelona", "Atletico Madrid", "FC Barcelona"),
+            0,
+        )
+
+    def test_rejects_inter_when_order_is_ac_milan(self):
+        self.assertEqual(
+            team_coverage("Inter Mediolan - Juventus", "AC Milan", "Juventus FC"),
+            0,
+        )
+
+    def test_does_not_reject_when_bookmaker_omits_non_conflicting_qualifier(self):
+        self.assertGreater(team_coverage("Newcastle - Arsenal", "Newcastle United", "Arsenal"), 0)
+        self.assertGreater(team_coverage("Betis - Sevilla", "Real Betis", "Sevilla FC"), 0)
+
+    def test_matches_polish_exonyms_lipsk_bolonia_pilzno_olympiakos(self):
+        self.assertGreater(
+            team_coverage("Manchester United - RB Lipsk", "Manchester United", "RB Leipzig"),
+            0,
+        )
+        self.assertGreater(
+            team_coverage("Manchester Utd - RB Lipsk", "Manchester United", "RB Leipzig"),
+            0,
+        )
+        self.assertGreater(team_coverage("Bolonia - Juventus", "Bologna FC", "Juventus FC"), 0)
+        self.assertGreater(
+            team_coverage("Bournemouth - Viktoria Pilzno", "Bournemouth", "FC Viktoria Plzen"),
+            0,
+        )
+        self.assertGreater(
+            team_coverage("Olympiakos - Arsenal", "Olympiacos", "Arsenal"),
+            0,
+        )
+
 
 class TilePickTest(unittest.TestCase):
     def test_picks_the_real_match_and_skips_esport(self):

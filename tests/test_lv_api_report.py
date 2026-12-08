@@ -101,6 +101,30 @@ class ReportApiTest(unittest.TestCase):
         self.assertEqual(len(ReportHandler.calls), 1)
         self.assertIn("Nie znaleziono zlecenia", result.stdout)
 
+    def test_failed_sends_balances_and_escapes_multiline_dom_detail(self):
+        server = self.start_server([200])
+        env = {
+            "LV_API_URL": f"http://127.0.0.1:{server.server_address[1]}",
+            "LV_EXECUTOR_TOKEN": "test-token",
+            "PATH": "/usr/bin:/bin",
+        }
+        multiline = 'Błąd buka:\n"Niewystarczające środki"\t— spróbuj ponownie'
+        result = subprocess.run(
+            ["bash", str(SCRIPT), "failed", "bet-2", "unknown_after_click", multiline, "120.50", "110.50"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(ReportHandler.calls[0]["body"])
+        self.assertEqual(payload["success"], False)
+        self.assertEqual(payload["aborted"], False)
+        self.assertEqual(payload["reason"], "unknown_after_click")
+        self.assertIn("Niewystarczające środki", payload["reasonDetail"])
+        self.assertEqual(payload["balanceBefore"], 120.5)
+        self.assertEqual(payload["balanceAfter"], 110.5)
+
 
 if __name__ == "__main__":
     unittest.main()
