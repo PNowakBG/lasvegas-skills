@@ -137,6 +137,58 @@ class TeamCoverageTest(unittest.TestCase):
             0,
         )
 
+    def test_matches_paris_saint_germain_to_psg_without_matching_paris_fc(self):
+        # Regresja 2026-12-08 (_r4, _r5): STS zapisuje „PSG”, baza „Paris Saint Germain”.
+        self.assertGreater(
+            team_coverage("Aston Villa - PSG", "Aston Villa", "Paris Saint Germain"),
+            0,
+        )
+        self.assertGreater(
+            team_coverage("PSG - Arsenal", "Paris Saint-Germain FC", "Arsenal"),
+            0,
+        )
+        self.assertGreater(
+            team_coverage("Paris Saint-Germain - Arsenal", "PSG", "Arsenal"),
+            0,
+        )
+        # Paris FC to inny klub z tego samego miasta — nie może pasować do kafla PSG.
+        self.assertEqual(
+            team_coverage("PSG - Aston Villa", "Paris FC", "Aston Villa"),
+            0,
+        )
+        self.assertEqual(
+            team_coverage("Aston Villa - PSG", "Aston Villa", "Paris FC"),
+            0,
+        )
+        self.assertIn("psg", search_queries("Aston Villa", "Paris Saint Germain"))
+
+    def test_matches_slovan_bratislava_and_shakhtar_donetsk_polish_exonyms(self):
+        # Regresja 2026-12-08 (_r6): STS pisze „Slovan Bratysława - Szachtar Donieck”.
+        self.assertGreater(
+            team_coverage(
+                "Slovan Bratysława - Szachtar Donieck",
+                "ŠK Slovan Bratislava",
+                "FK Shakhtar Donetsk",
+            ),
+            0,
+        )
+        queries = search_queries("ŠK Slovan Bratislava", "FK Shakhtar Donetsk")
+        self.assertIn("slovan", queries)
+        self.assertIn("szachtar", queries)
+
+    def test_matches_cup_exonyms_lyon_zagreb_budapest_nice_wolves(self):
+        self.assertGreater(team_coverage("Lyon - Arsenal", "Olympique Lyonnais", "Arsenal"), 0)
+        self.assertGreater(team_coverage("Dinamo Zagrzeb - Celtic", "GNK Dinamo Zagreb", "Celtic"), 0)
+        self.assertGreater(
+            team_coverage("Ferencvaros Budapeszt - Nicea", "Ferencvaros Budapest", "OGC Nice"),
+            0,
+        )
+        self.assertGreater(team_coverage("Wolverhampton - Chelsea", "Wolves", "Chelsea FC"), 0)
+        self.assertGreater(
+            team_coverage("Wolves - Chelsea", "Wolverhampton Wanderers", "Chelsea FC"),
+            0,
+        )
+
 
 class TilePickTest(unittest.TestCase):
     def test_picks_the_real_match_and_skips_esport(self):

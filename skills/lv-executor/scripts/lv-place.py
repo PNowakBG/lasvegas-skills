@@ -376,10 +376,24 @@ def sts_desktop_viewport():
 STS_TILE_SELECTOR = 'a[href*="/kursy/"]'
 STS_TILE_LIMIT = 80
 
+STS_NON_FOOTBALL_RE = re.compile(
+    r"\b(?:"
+    r"esport\w*|e\s+sport\w*|pilka\s+reczna|pilka\s+wodna|handball|"
+    r"koszykowka|basketball|siatkowka|volleyball|hokej|hockey|"
+    r"tenis|tennis|futsal|rugby|baseball|krykiet|cricket|"
+    r"snooker|darts?|badminton|boks|boxing|mma|golf|unihokej"
+    r")\b"
+)
+
 def sts_tile_ok(href, text):
-    # Esporty („B Dortmund (Bjela)”) też pasują po nazwach drużyn: nawias w adresie
-    # albo „Esports” w kaflu. 09.10 `s=dortmund` dał 7 esportów przed Borussią.
-    return "/kursy/" in href and "esport" not in text and "%28" not in href and "(" not in href
+    # Esporty („B Dortmund (Bjela)”) i inne dyscypliny klubów wielosekcyjnych
+    # (piłka ręczna PSG/Barcelona, koszykówka Real/Barcelona) też pasują po nazwach.
+    return (
+        "/kursy/" in href
+        and "%28" not in href
+        and "(" not in href
+        and not STS_NON_FOOTBALL_RE.search(text)
+    )
 
 def search_tiles(selector, limit):
     expr = ("[...document.querySelectorAll(%s)].slice(0, %d)"
@@ -436,7 +450,7 @@ def sts_open_event(home=None, away=None):
         return "event_page_not_rendered"
     time.sleep(1.5)
     title = norm(js_str("document.title"))
-    if not team_coverage(title, home, away):
+    if STS_NON_FOOTBALL_RE.search(title) or not team_coverage(title, home, away):
         return "event_title_mismatch"
     dismiss_overlays()
     return None

@@ -107,6 +107,12 @@ GENERIC = {
     "ik",
     "nk",
     "hnk",
+    "gnk",
+    "krc",
+    "kaa",
+    "rsc",
+    "fsv",
+    "bsc",
     "osc",
     "ogc",
     "stade",
@@ -161,15 +167,32 @@ ALIAS_GROUPS = [
     {"nottingham", "nottm"},
     # STS pisze „Rennes”, baza „Stade Rennais FC 1901”.
     {"rennais", "rennes"},
-    # Polskie egzonimy używane przez STS (zweryfikowane na ofercie 2026-12-07).
+    # Polskie egzonimy używane przez STS (zweryfikowane na ofercie 2026-12-07..08).
     {"leipzig", "lipsk"},
     {"bologna", "bolonia"},
     {"plzen", "pilzno"},
     {"olympiacos", "olympiakos"},
+    {"shakhtar", "szachtar"},
+    {"donetsk", "donieck"},
+    {"bratislava", "bratyslawa"},
+    {"lyonnais", "lyon"},
+    {"zagreb", "zagrzeb"},
+    {"budapest", "budapeszt"},
+    {"nice", "nicea"},
+    {"wolverhampton", "wolves"},
+    {"brussels", "bruxelles", "bruksela"},
+    {"thessaloniki", "saloniki"},
+    {"piraeus", "pireus"},
     {"united", "utd"},
     {"atletico", "atl"},
 ]
 ALIASES = {token: group for group in ALIAS_GROUPS for token in group}
+
+# Aliasy na poziomie pełnej nazwy klubu — pojedynczy token z ALIAS_GROUPS byłby
+# zbyt szeroki (np. „paris” ↔ „psg” pomyliłoby Paris FC z Paris Saint-Germain).
+PHRASE_ALIAS_GROUPS = [
+    {"paris saint germain", "paris sg", "psg"},
+]
 
 
 def words_of(text: object) -> set[str]:
@@ -189,15 +212,33 @@ def variants(token: str) -> set[str]:
     return ALIASES.get(token, {token})
 
 
+def _phrase_pattern(phrase: str) -> str:
+    parts = [re.escape(part) for part in phrase.split() if part]
+    return r"(?<![a-z0-9])" + r"[^a-z0-9]+".join(parts) + r"(?![a-z0-9])"
+
+
+def phrase_aliases(team: object) -> set[str]:
+    """Dodatkowe warianty całej nazwy klubu (np. Paris Saint-Germain ↔ PSG)."""
+    haystack = norm(team)
+    matched: set[str] = set()
+    for group in PHRASE_ALIAS_GROUPS:
+        if any(re.search(_phrase_pattern(phrase), haystack) for phrase in group):
+            matched.update(group)
+    return matched
+
+
 def team_position(text: object, team: object) -> int:
     """Indeks pierwszego charakterystycznego słowa drużyny; -1 = brak."""
     tokens = key_tokens(team)
-    if not tokens:
+    aliases = phrase_aliases(team)
+    if not tokens and not aliases:
         return -1
     haystack = norm(text)
     best = -1
-    for variant in variants(tokens[0]):
-        match = re.search(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(variant), haystack)
+    candidates = set(variants(tokens[0])) if tokens else set()
+    candidates.update(aliases)
+    for variant in candidates:
+        match = re.search(_phrase_pattern(variant), haystack)
         if match and (best < 0 or match.start() < best):
             best = match.start()
     return best
@@ -318,7 +359,13 @@ def team_coverage(text: object, home: object, away: object) -> int:
             if home_q_pos >= away_q_pos:
                 return 0
     words = words_of(text)
+    haystack = norm(text)
     score = sum(1 for token in key_tokens(home) + key_tokens(away) if variants(token) & words)
+    for team in (home, away):
+        aliases = phrase_aliases(team)
+        if aliases and not any(variants(token) & words for token in key_tokens(team)):
+            if any(re.search(_phrase_pattern(alias), haystack) for alias in aliases):
+                score += 1
     score += len(both_q & set(text_q))
     return score
 
@@ -336,6 +383,9 @@ def search_queries(home: object, away: object) -> list[str]:
             for value in [tokens[0]] + sorted(variants(tokens[0]) - {tokens[0]}):
                 if value not in queries:
                     queries.append(value)
+        for alias in sorted(a for a in phrase_aliases(team) if " " not in a):
+            if alias not in queries:
+                queries.append(alias)
     for team in (home, away):
         tokens = sorted(key_tokens(team), key=len, reverse=True)
         if tokens and tokens[0] not in queries:

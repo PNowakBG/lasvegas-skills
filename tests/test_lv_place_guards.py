@@ -230,6 +230,39 @@ class LvPlaceGuardsTest(unittest.TestCase):
         text = (SCRIPTS / "lv-place.py").read_text(encoding="utf-8")
         self.assertIn("button.odd-button", text)
 
+    def test_sts_tile_ok_rejects_non_football_sports_and_accepts_football(self):
+        ns = load_place_namespace({"betId": "b-8", "bookmaker": "sts"})
+        sts_tile_ok = ns["sts_tile_ok"]
+        norm = ns["norm"]
+        for href, raw_text in [
+            ("/kursy/pilka-reczna/barcelona-psg/h123", "Piłka ręczna, Liga Mistrzów Barcelona - PSG"),
+            ("/kursy/barcelona-psg/h123", "Piłka ręczna Europa Liga Mistrzów Barcelona - PSG"),
+            ("/kursy/koszykowka/real-madryt-barcelona/b123", "Koszykówka Euroliga Real Madryt - Barcelona"),
+            ("/kursy/siatkowka/jastrzebski-resovia/v1", "Siatkówka PlusLiga Jastrzębski - Resovia"),
+            ("/kursy/hokej/gks-tychy-cracovia/h1", "Hokej na lodzie GKS Tychy - Cracovia"),
+            ("/kursy/futsal/barcelona-benfica/f1", "Futsal Liga Mistrzów Barcelona - Benfica"),
+            ("/kursy/esport/dortmund-%28bjela%29", "Esports B Dortmund (Bjela)"),
+        ]:
+            text = norm(raw_text + " " + href.replace("-", " "))
+            self.assertFalse(sts_tile_ok(href, text), f"Powinno odrzucić nie-piłkarski kafel: {href} / {raw_text}")
+
+        for href, raw_text in [
+            ("/kursy/aston-villa-psg/f3456789", "Europa, Liga Mistrzów Aston Villa - PSG"),
+            ("/kursy/slovan-bratyslawa-szachtar-donieck/f3456790", "Slovan Bratysława - Szachtar Donieck"),
+            ("/kursy/darmstadt-wolfsburg/f1234567", "Niemcy, Puchar Darmstadt - Wolfsburg"),
+        ]:
+            text = norm(raw_text + " " + href.replace("-", " "))
+            self.assertTrue(sts_tile_ok(href, text), f"Powinno zaakceptować piłkarski kafel: {href} / {raw_text}")
+
+    def test_sts_tile_href_picks_football_psg_over_handball_psg(self):
+        ns = load_place_namespace({"betId": "b-9", "bookmaker": "sts"})
+        tiles = [
+            {"href": "/kursy/barcelona-psg/h999", "text": "Piłka ręczna, Liga Mistrzów Barcelona - PSG"},
+            {"href": "/kursy/barcelona-psg/f111", "text": "Europa, Liga Mistrzów Barcelona - PSG"},
+        ]
+        href = ns["sts_tile_href"]("FC Barcelona", "Paris Saint Germain", tiles=tiles)
+        self.assertEqual(href, "/kursy/barcelona-psg/f111")
+
 
 if __name__ == "__main__":
     unittest.main()
